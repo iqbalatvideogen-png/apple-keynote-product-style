@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Product launch demo - Kelvo (fictional desk lamp)</title>
+<!--
+  Keynote-style product film, 34 s, 30 fps, 16:9. Picture only (captions come from cc.srt).
+  "Kelvo" is an invented, generic desk lamp: no real brand, logo or product. Labelled fictional on screen.
+    A1 0.0-4.0   HOOK     dark stage; rims draw the silhouette, the light ring wakes, a pool of light lands on the floor
+    A2 4.0-10.2  SETUP    key light up, 3/4 orbit, slow turntable, "Introducing"
+    A3 10.2-22.0 FEATURES three callouts: follows the daylight (colour temperature sweep), halo not glare, touch to dim
+    A4 22.0-26.0 TURN     noon to midnight: the light shifts and dims on its own, wide turntable
+    A5 26.0-31.8 PAYOFF   hero lockup: product left third, name + tagline right
+    A6 31.8-34.0 OUT      fictional-product note, fade
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #stage { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+const Q = new URLSearchParams(location.search);
+const PORTRAIT = Q.get("aspect") === "9:16";
+const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+const DURATION = 34, FPS = 30;
+const SAFE = PORTRAIT ? { x0: 72, x1: 1008, y0: 140, y1: 1700 } : { x0: 96, x1: 1824, y0: 72, y1: 988 };
+const CCB = PORTRAIT ? 1480 : 900;                  // caption band starts here
+const stage = document.getElementById("stage"); stage.width = W; stage.height = H; const ctx = stage.getContext("2d");
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x)), lerp = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k); return k * k * (3 - 2 * k); };
+const expoOut = k => { k = clamp(k); return k === 1 ? 1 : 1 - Math.pow(2, -10 * k); };
+const easeIO = k => { k = clamp(k); return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; };
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const PAL = { studio: 0x1A1B1F, type: "#F5F5F7", dim: "#9A9CA3", cool: "#DDE8FF", warm: "#FFB36B", accent: "#FFC98A" };
+const PRODUCT = { name: "Kelvo", tagline: "Light that keeps time.", note: "Fictional product. Demo render." };
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+// colour temperature: warm (about 2700 K) -> neutral -> cool daylight (about 6500 K), approximate sRGB
+const K_WARM = new THREE.Color("#FFB36B"), K_MID = new THREE.Color("#FFE2C2"), K_COOL = new THREE.Color("#EEF2FF");
+const kelvinColor = k => k < 0.5 ? K_WARM.clone().lerp(K_MID, k * 2) : K_MID.clone().lerp(K_COOL, (k - 0.5) * 2);
+
+const glCanvas = document.createElement("canvas"); glCanvas.width = W; glCanvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false); renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x050506);
+scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+const camera = new THREE.PerspectiveCamera(PORTRAIT ? 44 : 30, W / H, 0.05, 200);
+
+// cyclorama
+{ const pts = []; for (let i = 0; i <= 24; i++) pts.push([0, 12 - i * 0.5]);
+  for (let i = 1; i <= 24; i++) { const a = (i / 24) * Math.PI / 2; pts.push([5 - 5 * Math.cos(a), -5 * Math.sin(a)]); }
+  for (let i = 1; i <= 10; i++) pts.push([5 + i * 1.5, -5]);
+  const segX = 40, geo = new THREE.BufferGeometry(), pos = [], idx = [];
+  pts.forEach(([y, z]) => { for (let j = 0; j <= segX; j++) pos.push(-20 + j, y, z); });
+  for (let i = 0; i < pts.length - 1; i++) for (let j = 0; j < segX; j++) { const a = i * (segX + 1) + j, b = a + segX + 1; idx.push(a, b, a + 1, b, b + 1, a + 1); }
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  const cyc = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PAL.studio, roughness: 0.92, metalness: 0, envMapIntensity: 0.15, side: THREE.DoubleSide }));
+  cyc.position.z = -2.5; cyc.receiveShadow = true; scene.add(cyc); }   // the floor starts curving up 2.5 m behind the product, never under it
+
+// ---------- product: Kelvo desk lamp (weighted base, telescoping stem, arm, ring head with an emissive halo) ----------
+const product = new THREE.Group(); scene.add(product);
+const metalMat = new THREE.MeshStandardMaterial({ color: 0xC9CCD2, metalness: 1, roughness: 0.22, envMapIntensity: 1.2 });
+const darkMetal = new THREE.MeshStandardMaterial({ color: 0x2A2C31, metalness: 1, roughness: 0.32, envMapIntensity: 1.0 });
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0B0C0F, roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.03, metalness: 0.1, envMapIntensity: 1.4 });
+const haloMat = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: new THREE.Color(PAL.warm), emissiveIntensity: 0 });
+const sliderMat = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: new THREE.Color(PAL.warm), emissiveIntensity: 0 });
+const HEAD_X = 0.95, STEM_H = 2.15, RING_R = 0.42;
+{ // base: soft-edged lathe disc, glass top inset, slider arc
+  const prof = [new THREE.Vector2(0, 0)]; const R = 0.7, Hb = 0.13;
+  for (let i = 0; i <= 12; i++) { const a = i / 12 * Math.PI / 2; prof.push(new THREE.Vector2(R - 0.05 + 0.05 * Math.sin(a), 0.05 * (1 - Math.cos(a)))); }
+  for (let i = 1; i <= 12; i++) { const a = i / 12 * Math.PI / 2; prof.push(new THREE.Vector2(R - 0.05 * (1 - Math.cos(a)), 0.05 + (Hb - 0.05) * Math.sin(a))); }
+  prof.push(new THREE.Vector2(0, Hb));
+  const base = new THREE.Mesh(new THREE.LatheGeometry(prof, 128), metalMat); base.castShadow = base.receiveShadow = true; product.add(base);
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.6, 0.012, 128), glassMat); top.position.y = 0.132; product.add(top);
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.47, 0.018, 10, 96, Math.PI * 0.7), sliderMat); arc.rotation.x = Math.PI / 2; arc.rotation.z = Math.PI * 0.4; arc.position.y = 0.152; product.add(arc);   // spans local angles 0.4-1.1 PI, facing the feature-3 camera
+}
+const stem = new THREE.Group(); product.add(stem);           // telescopes: lower tube fixed, upper part slides
+const lowerTube = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.0, 48), darkMetal); lowerTube.position.y = 0.14 + 0.5; lowerTube.castShadow = true; stem.add(lowerTube);
+const upper = new THREE.Group(); stem.add(upper);
+const upperTube = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.3, 48), metalMat); upperTube.castShadow = true; upper.add(upperTube);
+const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.05, 32, 24), metalMat); upper.add(elbow);
+const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, HEAD_X - RING_R + 0.02, 32), metalMat); arm.rotation.z = Math.PI / 2; arm.castShadow = true; upper.add(arm);
+const head = new THREE.Group(); upper.add(head);
+{ const ring = new THREE.Mesh(new THREE.TorusGeometry(RING_R, 0.05, 32, 160), metalMat); ring.rotation.x = Math.PI / 2; ring.castShadow = true; head.add(ring);
+  const halo = new THREE.Mesh(new THREE.TorusGeometry(RING_R, 0.03, 16, 160), haloMat); halo.rotation.x = Math.PI / 2; halo.position.y = -0.035; head.add(halo); }
+function setStem(h) {                     // h = height of the ring head above the floor
+  upperTube.position.y = h - 0.65; elbow.position.y = h; arm.position.set((HEAD_X - RING_R) / 2, h, 0); head.position.set(HEAD_X, h, 0);
+}
+// lights
+const key = new THREE.SpotLight(0xFFF0DE, 0, 30, 0.45, 0.6, 1.2); key.position.set(-4.5, 7.0, 5); key.target.position.set(0.4, 0.8, 0);
+key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; scene.add(key, key.target);
+const rimL = new THREE.SpotLight(0x9CCBFF, 0, 20, 0.6, 0.5, 1); rimL.position.set(-3.5, 3.2, -4); rimL.target.position.set(0.4, 1.1, 0); scene.add(rimL, rimL.target);
+const rimR = new THREE.SpotLight(0xFFD6A8, 0, 20, 0.6, 0.5, 1); rimR.position.set(3.8, 3.0, -4); rimR.target.position.set(0.4, 1.1, 0); scene.add(rimR, rimR.target);
+const lampSpot = new THREE.SpotLight(0xffffff, 0, 6, 0.75, 0.85, 1.4); scene.add(lampSpot, lampSpot.target);   // the lamp's own light pool on the floor
+
+// ---------- choreography ----------
+// light state: on (0..1), kelvin (0 warm .. 1 cool), dim (0..1)
+function lightState(t) {
+  const on = smooth(seg(t, 2.2, 2.7)) * (t < 2.5 ? (Math.sin(t * 90) > 0 ? 1 : 0.35) : 1);
+  let k = 0.15;
+  k = lerp(k, 1.0, easeIO(seg(t, 11.0, 12.6))); k = lerp(k, 0.15, easeIO(seg(t, 12.8, 13.9)));     // feature 1: warm -> daylight -> warm
+  k = lerp(k, 0.55, easeIO(seg(t, 14.0, 15.0)));                                                     // neutral for the halo close-up
+  k = lerp(k, 0.95, easeIO(seg(t, 22.0, 22.8))); k = lerp(k, 0.05, easeIO(seg(t, 23.0, 25.6)));     // turn: noon -> midnight
+  k = lerp(k, 0.35, easeIO(seg(t, 26.0, 27.0)));
+  let dim = 1;
+  dim = lerp(dim, 0.25, easeIO(seg(t, 18.8, 20.2))); dim = lerp(dim, 1, easeIO(seg(t, 20.4, 21.6)));  // feature 3: slide to dim and back
+  dim = lerp(dim, 0.55, easeIO(seg(t, 24.0, 25.6))); dim = lerp(dim, 1, easeIO(seg(t, 26.0, 26.8)));  // night dims
+  return { on, k, dim };
+}
+const CAMK = PORTRAIT ? [
+  [0, V3(0.2, 1.3, 9.0), V3(0.45, 1.2, 0)], [4, V3(0.5, 1.4, 8.4), V3(0.45, 1.2, 0)], [10.2, V3(4.6, 3.0, 6.8), V3(0.45, 1.1, 0)],
+  [14, V3(-3.6, 2.6, 6.4), V3(0.6, 0.9, 0)], [18, V3(3.0, 0.9, 3.8), V3(0.9, 1.9, 0)], [22, V3(1.4, 1.2, 3.0), V3(0.1, 0.2, 0.2)],
+  [26, V3(0.5, 1.6, 8.6), V3(0.45, 1.1, 0)], [34, V3(0.6, 1.5, 8.2), V3(0.45, 1.5, 0)],
+] : [
+  [0, V3(0.4, 1.3, 7.4), V3(0.45, 1.15, 0)], [4, V3(0.6, 1.35, 6.8), V3(0.45, 1.15, 0)], [10.2, V3(4.4, 2.7, 5.2), V3(0.4, 1.05, 0)],
+  [14, V3(-3.4, 2.3, 4.6), V3(0.7, 0.75, 0)], [18, V3(2.7, 0.85, 2.7), V3(0.95, 1.95, 0)], [22, V3(2.0, 1.3, 2.9), V3(0.0, 0.3, 0.1)],
+  [26, V3(0.5, 1.45, 6.6), V3(0.45, 1.0, 0)], [34, V3(2.1, 1.35, 6.6), V3(2.15, 1.05, 0)],
+];
+// each segment eases between keys; hold the feature framings a little: shift key times so moves land early
+function poseCamera(t) {
+  let i = 0; while (i < CAMK.length - 2 && t > CAMK[i + 1][0]) i++;
+  const [ta, ea, la] = CAMK[i], [tb, eb, lb] = CAMK[i + 1], move = Math.min(tb - ta, i >= 2 && i <= 5 ? 1.6 : 99);
+  const k = easeIO((t - ta) / move);
+  camera.position.lerpVectors(ea, eb, k); camera.lookAt(new THREE.Vector3().lerpVectors(la, lb, k));
+  // slow drift inside held framings so nothing is ever frozen
+  camera.position.x += Math.sin(t * 0.35) * 0.06; camera.updateMatrixWorld();
+}
+function pose(t) {
+  const st = lightState(t), col = kelvinColor(st.k);
+  // telescoping stem during the turn: lowers for the night, rises back
+  const h = STEM_H - 0.55 * easeIO(seg(t, 23.2, 24.6)) * (1 - easeIO(seg(t, 25.8, 27.0)));
+  setStem(h);
+  product.rotation.y = -0.9 + t * 0.1 + 0.3 * smooth((t - 4) / 5) - 0.3 * smooth((t - 26) / 5);
+  product.updateMatrixWorld(true);
+  const hp = head.getWorldPosition(new THREE.Vector3());
+  lampSpot.position.copy(hp).add(V3(0, -0.05, 0)); lampSpot.target.position.copy(hp).add(V3(0, -3, 0)); lampSpot.target.updateMatrixWorld();
+  lampSpot.color.copy(col); lampSpot.intensity = 26 * st.on * st.dim;
+  haloMat.emissive.copy(col); haloMat.emissiveIntensity = 3.0 * st.on * (0.35 + 0.65 * st.dim);
+  sliderMat.emissive.copy(col); sliderMat.emissiveIntensity = 3.0 * st.on * (0.3 + 0.7 * st.dim);
+  key.intensity = 80 * expoOut((t - 4.0) / 1.6) * (1 - 0.45 * easeIO(seg(t, 22.6, 23.4)) * (1 - easeIO(seg(t, 25.8, 26.6))));
+  rimL.intensity = 55 * smooth((t - 0.4) / 1.2); rimR.intensity = 42 * smooth((t - 1.3) / 1.1);
+  return st;
+}
+
+// ---------- 2D ----------
+let textBoxes = [];
+const FONT = '"Inter", "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
+function text(str, x, y, { size = 36, weight = 600, color = PAL.type, align = "left", alpha = 1, track = 0, role } = {}) {
+  if (alpha <= 0.01) return 0; ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.font = `${weight} ${size}px ${FONT}`; ctx.letterSpacing = `${track}px`;
+  const w = ctx.measureText(str).width, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x; ctx.fillText(str, x0, y); ctx.restore();
+  if (alpha >= 0.45) textBoxes.push({ text: str, x: x0, y: y - size * 0.8, w, h: size, role }); return w;
+}
+const toScreen = v => { const p = v.clone().project(camera); return { x: (p.x * 0.5 + 0.5) * W, y: (-p.y * 0.5 + 0.5) * H }; };
+const FEATURES = [
+  { a: 10.6, b: 13.9, anchor: () => V3(0, 0.01, 0).add(head.getWorldPosition(new THREE.Vector3()).setY(0.01)), title: "Follows the daylight", body: "Warm at night, crisp at noon." },
+  { a: 14.6, b: 17.9, anchor: () => head.localToWorld(V3(RING_R * Math.cos(2.3), -0.04, RING_R * Math.sin(2.3))), title: "A halo, not a glare", body: "Light spreads from a ring." },
+  { a: 18.6, b: 21.9, anchor: () => product.localToWorld(V3(0.47 * Math.cos(0.75 * Math.PI), 0.15, 0.47 * Math.sin(0.75 * Math.PI))), title: "Touch to dim", body: "Slide a finger along the base." },
+];
+function callouts(t) {
+  for (const f of FEATURES) {
+    const a = smooth((t - f.a) / 0.35) * (1 - smooth((t - f.b + 0.3) / 0.3)); if (a <= 0.01) continue;
+    const p = toScreen(f.anchor()), leftCol = !PORTRAIT && p.x > W * 0.5;
+    const ex = PORTRAIT ? W / 2 : (leftCol ? W * 0.30 : W * 0.66), ey = PORTRAIT ? SAFE.y0 + 330 : H * 0.30;
+    const draw = expoOut((t - f.a) / 0.6), mx = lerp(p.x, ex, draw), my = lerp(p.y, ey, draw);
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = "rgba(245,245,247,0.8)"; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(mx, my); ctx.stroke();
+    ctx.fillStyle = PAL.accent; ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(255,201,138,0.5)"; ctx.beginPath(); ctx.arc(p.x, p.y, 7 + 14 * ((t * 1.2) % 1), 0, 7); ctx.stroke(); ctx.restore();
+    const ta = a * smooth((t - f.a - 0.35) / 0.3), al = PORTRAIT ? "center" : (leftCol ? "right" : "left"), tx = PORTRAIT ? ex : ex + (leftCol ? -16 : 16), ty = PORTRAIT ? ey - 120 : ey - 30;
+    text(f.title, tx, ty, { size: PORTRAIT ? 56 : 52, weight: 700, align: al, alpha: ta });
+    text(f.body, tx, ty + (PORTRAIT ? 58 : 52), { size: PORTRAIT ? 34 : 32, weight: 500, color: PAL.dim, align: al, alpha: ta });
+  }
+}
+function kelvinBar(t, st) {   // feature 1 and the turn: a thin warm-to-cool bar with a moving marker (no numbers claimed)
+  const a = seg(t, 10.9, 11.3) * (1 - seg(t, 13.6, 13.9)) + seg(t, 22.2, 22.6) * (1 - seg(t, 25.6, 26.0)); if (a <= 0.01) return;
+  const w = 520, x0 = PORTRAIT ? W / 2 - w / 2 : W * 0.66 + 16, y = PORTRAIT ? SAFE.y0 + 420 : H * 0.30 + 76;
+  const yb = t > 20 ? (PORTRAIT ? SAFE.y0 + 330 : H * 0.30) : y;
+  const g = ctx.createLinearGradient(x0, 0, x0 + w, 0); g.addColorStop(0, "#FFB36B"); g.addColorStop(0.5, "#FFE2C2"); g.addColorStop(1, "#EEF2FF");
+  ctx.save(); ctx.globalAlpha = a; ctx.fillStyle = g; ctx.beginPath(); ctx.roundRect(x0, yb, w, 8, 4); ctx.fill();
+  const mx = x0 + st.k * w; ctx.fillStyle = "#F5F5F7"; ctx.beginPath(); ctx.arc(mx, yb + 4, 11, 0, 7); ctx.fill(); ctx.restore();
+  text(t > 20 ? "Midnight" : "Night", x0, yb + 48, { size: 26, weight: 500, color: PAL.dim, alpha: a });
+  text("Noon", x0 + w, yb + 48, { size: 26, weight: 500, color: PAL.dim, align: "right", alpha: a });
+}
+function overlays(t, st) {
+  textBoxes = []; callouts(t); kelvinBar(t, st);
+  const S = SAFE, fade = (a, b, f = 0.5) => smooth((t - a) / f) * (1 - smooth((t - b + f) / f));
+  text("Introducing", PORTRAIT ? W / 2 : S.x0 + 40, PORTRAIT ? S.y0 + 260 : H * 0.42, { size: PORTRAIT ? 38 : 40, weight: 500, color: PAL.dim, align: PORTRAIT ? "center" : "left", alpha: fade(4.6, 9.6), track: 6 });
+  // the turn: a single line
+  text("Noon to midnight.", PORTRAIT ? W / 2 : W * 0.66 + 16, PORTRAIT ? S.y0 + 240 : H * 0.30 - 30, { size: PORTRAIT ? 56 : 52, weight: 700, align: PORTRAIT ? "center" : "left", alpha: fade(22.2, 25.9) });
+  // hero lockup
+  const h1 = smooth((t - 26.8) / 0.6) * (1 - smooth((t - 33.2) / 0.6)), h2 = smooth((t - 27.4) / 0.6) * (1 - smooth((t - 33.2) / 0.6)), rise = (1 - expoOut((t - 26.8) / 0.9)) * 30;
+  if (PORTRAIT) {
+    text(PRODUCT.name, W / 2, S.y0 + 210 + rise, { size: 120, weight: 800, align: "center", alpha: h1, track: -2 });
+    text(PRODUCT.tagline, W / 2, S.y0 + 290 + rise, { size: 46, weight: 500, color: PAL.warm, align: "center", alpha: h2 });
+  } else {
+    const x = W * 0.585;
+    text(PRODUCT.name, x, H * 0.47 + rise, { size: 132, weight: 800, alpha: h1, track: -3 });
+    text(PRODUCT.tagline, x + 4, H * 0.47 + 74 + rise, { size: 48, weight: 500, color: PAL.warm, alpha: h2 });
+  }
+  text(PRODUCT.note, PORTRAIT ? W / 2 : W * 0.585 + 4, PORTRAIT ? S.y0 + 350 : H * 0.47 + 132, { size: 24, weight: 500, color: "#C4C7CE", align: PORTRAIT ? "center" : "left", alpha: smooth((t - 28.0) / 0.6) * (1 - smooth((t - 33.2) / 0.6)) });
+  const f = Math.max(1 - smooth(t / 0.5), smooth((t - 33.4) / 0.6)); if (f > 0) { ctx.fillStyle = `rgba(0,0,0,${f})`; ctx.fillRect(0, 0, W, H); }
+}
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-4);
+  const st = pose(t); poseCamera(t);
+  renderer.render(scene, camera);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1; ctx.drawImage(glCanvas, 0, 0);
+  ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.32; ctx.filter = "blur(18px)"; ctx.drawImage(glCanvas, 0, 0); ctx.restore();
+  const vg = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.3, W / 2, H * 0.55, Math.hypot(W, H) * 0.62);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.6)"); ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  overlays(t, st);
+}
+// events: gain is linear amplitude 0..1 (make_demo converts it); pass gain_db for decibels
+window.__scene = { duration: DURATION, fps: FPS, width: W, height: H, renderAt,
+  ready: (async () => { if (document.fonts) { try { await Promise.race([document.fonts.load("800 120px Inter"), new Promise(r => setTimeout(r, 1500))]); } catch (e) {} } renderAt(0); })(),
+  events: [{ t: 0.4, sfx: "swell", gain: 0.45 }, { t: 2.2, sfx: "click", gain: 0.6 }, { t: 2.3, sfx: "chime", gain: 0.35 }, { t: 4.0, sfx: "sub_drop", gain: 0.45 },
+    { t: 4.6, sfx: "tick", gain: 0.3 }, { t: 10.2, sfx: "whoosh", gain: 0.35 }, { t: 10.6, sfx: "tick", gain: 0.4 }, { t: 14.0, sfx: "whoosh", gain: 0.35 }, { t: 14.6, sfx: "tick", gain: 0.4 },
+    { t: 18.0, sfx: "whoosh", gain: 0.35 }, { t: 18.6, sfx: "tick", gain: 0.4 }, { t: 18.8, sfx: "click", gain: 0.4 }, { t: 22.0, sfx: "whoosh", gain: 0.35 }, { t: 23.2, sfx: "riser", gain: 0.3 },
+    { t: 26.8, sfx: "thud", gain: 0.6 }, { t: 26.9, sfx: "chime", gain: 0.35 }],
+  texts: (t) => { renderAt(t); return textBoxes.slice(); } };
+if (!Q.has("capture")) { const t0 = performance.now(); const loop = () => { renderAt(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); }; requestAnimationFrame(loop); }
+</script>
+</body>
+</html>

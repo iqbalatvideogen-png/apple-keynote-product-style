@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Product Launch 3D - sample scene</title>
+<!--
+  Sample: "Lumen One" (16 s), a fictional speaker on a graphite studio cyclorama.
+  0-3 s     dark stage; cool then warm rim lights draw the silhouette, the ring light wakes up
+  3-7 s     key light up, 3/4 orbit, slow turntable
+  7-12.5 s  three feature callouts, camera moves to each anchor
+  12.5-16 s hero lockup: name, tagline, disclaimer
+  Edit PRODUCT, FEATURES and SHOTS. Every frame is a pure function of t.
+-->
+<style>
+  html, body { margin: 0; height: 100%; background: #000; }
+  #stage { display: block; width: 100vw; height: 100vh; object-fit: contain; }
+</style>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<script type="module">
+import * as THREE from "three";
+import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
+
+const Q = new URLSearchParams(location.search);
+const PORTRAIT = Q.get("aspect") === "9:16";
+const W = PORTRAIT ? 1080 : 1920, H = PORTRAIT ? 1920 : 1080;
+const DURATION = 16, FPS = 30;
+const SAFE = PORTRAIT ? { x0: 72, x1: 1008, y0: 140, y1: 1700 } : { x0: 96, x1: 1824, y0: 72, y1: 988 };
+// Captions own the band below CCB (y > 900 in 16:9); the fictional-product note sits under the tagline instead. ?cc=0 frees the band.
+const CCB = Q.get("cc") === "0" ? SAFE.y1 : (PORTRAIT ? 1480 : 900);
+const stage = document.getElementById("stage"); stage.width = W; stage.height = H;
+const ctx = stage.getContext("2d");
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const smooth = k => { k = clamp(k); return k * k * (3 - 2 * k); };
+const expoOut = k => { k = clamp(k); return k === 1 ? 1 : 1 - Math.pow(2, -10 * k); };
+const easeIO = k => { k = clamp(k); return k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; };
+
+const PAL = { studio: 0x1A1B1F, type: "#F5F5F7", dim: "#9A9CA3", cyan: "#7CC4FF", warm: "#FFB36B" };
+const PRODUCT = { name: "Lumen One", tagline: "Sound you can see.", note: "Fictional product. Demo render." };
+
+// ---------- three ----------
+const glCanvas = document.createElement("canvas"); glCanvas.width = W; glCanvas.height = H;
+const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1); renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.0;
+renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+const scene = new THREE.Scene(); scene.background = new THREE.Color(0x050506);
+const pmrem = new THREE.PMREMGenerator(renderer);
+const envTex = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environment = envTex;
+const camera = new THREE.PerspectiveCamera(PORTRAIT ? 44 : 30, W / H, 0.05, 200);
+
+// Cyclorama: floor that curves into the back wall (no visible seam).
+{
+  const pts = [];
+  for (let i = 0; i <= 24; i++) pts.push([0, 12 - i * 0.5]);                 // floor z 12 -> 0
+  for (let i = 1; i <= 24; i++) { const a = (i / 24) * Math.PI / 2; pts.push([5 - 5 * Math.cos(a), -5 * Math.sin(a)]); } // curve r=5
+  for (let i = 1; i <= 10; i++) pts.push([5 + i * 1.5, -5]);                 // wall up
+  const segX = 40, geo = new THREE.BufferGeometry(), pos = [], idx = [];
+  pts.forEach(([y, z]) => { for (let j = 0; j <= segX; j++) pos.push(-20 + j, y, z); });
+  for (let i = 0; i < pts.length - 1; i++) for (let j = 0; j < segX; j++) {
+    const a = i * (segX + 1) + j, b = a + segX + 1; idx.push(a, b, a + 1, b, b + 1, a + 1);
+  }
+  geo.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); geo.setIndex(idx); geo.computeVertexNormals();
+  const cyc = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ color: PAL.studio, roughness: 0.92, metalness: 0, envMapIntensity: 0.15, side: THREE.DoubleSide }));
+  cyc.position.z = -1.5; cyc.receiveShadow = true; scene.add(cyc);   // floor curve must start behind the product, or it buries the back half
+}
+
+// Product: lathe-turned shell, aluminium band, glass top, emissive ring.
+const product = new THREE.Group(); scene.add(product);
+const shellMat = new THREE.MeshPhysicalMaterial({ color: 0x1E2026, roughness: 0.7, sheen: 0.6, sheenRoughness: 0.6, sheenColor: new THREE.Color(0x3C4252), envMapIntensity: 0.35 });
+const metalMat = new THREE.MeshStandardMaterial({ color: 0xC9CCD2, metalness: 1, roughness: 0.22, envMapIntensity: 1.2 });
+const glassMat = new THREE.MeshPhysicalMaterial({ color: 0x0B0C0F, roughness: 0.06, clearcoat: 1, clearcoatRoughness: 0.03, metalness: 0.1, envMapIntensity: 1.4 });
+const ringMat = new THREE.MeshStandardMaterial({ color: 0x111111, emissive: new THREE.Color(PAL.cyan), emissiveIntensity: 0 });
+{
+  const prof = [];
+  const R = 1.0, Hh = 0.78;
+  for (let i = 0; i <= 20; i++) { const a = (i / 20) * Math.PI / 2; prof.push(new THREE.Vector2(0.86 * R + 0.14 * R * Math.sin(a), 0.14 * (1 - Math.cos(a)))); } // soft foot
+  for (let i = 1; i <= 10; i++) prof.push(new THREE.Vector2(R, 0.14 + (Hh - 0.28) * i / 10));
+  for (let i = 1; i <= 14; i++) { const a = (i / 14) * Math.PI / 2; prof.push(new THREE.Vector2(R - 0.10 * (1 - Math.cos(a)), Hh - 0.14 + 0.10 * Math.sin(a))); }
+  const shell = new THREE.Mesh(new THREE.LatheGeometry([new THREE.Vector2(0, 0), ...prof], 128), shellMat);
+  shell.castShadow = true; product.add(shell);
+  const band = new THREE.Mesh(new THREE.CylinderGeometry(0.92, 0.92, 0.07, 128, 1, true), metalMat); band.position.y = Hh - 0.02; product.add(band);
+  const knurl = new THREE.Mesh(new THREE.TorusGeometry(0.915, 0.018, 12, 160), metalMat); knurl.rotation.x = Math.PI / 2; knurl.position.y = Hh + 0.02; product.add(knurl);
+  const top = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.04, 128), glassMat); top.position.y = Hh + 0.02; product.add(top);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(0.55, 0.016, 16, 160), ringMat); ring.rotation.x = Math.PI / 2; ring.position.y = Hh + 0.045; product.add(ring);
+  const dot = new THREE.Mesh(new THREE.SphereGeometry(0.025, 16, 12), metalMat); dot.position.set(0.0, Hh + 0.05, 0.75); product.add(dot);
+}
+
+// Lights
+const key = new THREE.SpotLight(0xFFF0DE, 0, 30, 0.42, 0.6, 1.2); key.position.set(-4.5, 6.5, 5); key.target.position.set(0, 0.3, 0);
+key.castShadow = true; key.shadow.mapSize.set(2048, 2048); key.shadow.bias = -0.0004; scene.add(key, key.target);
+const rimL = new THREE.SpotLight(0x9CCBFF, 0, 20, 0.5, 0.5, 1); rimL.position.set(-3.5, 2.5, -4); rimL.target.position.set(0, 0.4, 0); scene.add(rimL, rimL.target);
+const rimR = new THREE.SpotLight(0xFFD6A8, 0, 20, 0.5, 0.5, 1); rimR.position.set(3.5, 2.2, -4); rimR.target.position.set(0, 0.4, 0); scene.add(rimR, rimR.target);
+const ringGlow = new THREE.PointLight(0x7CC4FF, 0, 3, 2); ringGlow.position.set(0, 1.0, 0); scene.add(ringGlow);
+
+// ---------- choreography ----------
+const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+// Camera keys: [time, eye, target]. Separate rails per aspect; product stays inside the safe area.
+const CAMK = PORTRAIT ? [
+  [0, V3(0.0, 0.9, 7.4), V3(0, 0.45, 0)], [3, V3(0.4, 1.0, 6.9), V3(0, 0.45, 0)], [7, V3(3.9, 2.6, 5.2), V3(0, 0.40, 0)],
+  [8.6, V3(2.2, 3.6, 4.4), V3(0, 0.30, 0)], [10.4, V3(-4.0, 1.4, 4.6), V3(0, 0.15, 0)], [12.2, V3(3.6, 1.8, 4.2), V3(0, 0.20, 0)],
+  [14, V3(0.0, 1.6, 6.2), V3(0, 1.20, 0)], [16, V3(0.0, 1.55, 5.9), V3(0, 1.20, 0)],
+] : [
+  [0, V3(0.0, 0.8, 6.0), V3(0, 0.42, 0)], [3, V3(0.3, 0.9, 5.6), V3(0, 0.42, 0)], [7, V3(3.4, 2.1, 4.4), V3(0, 0.38, 0)],
+  [8.6, V3(2.0, 2.7, 3.6), V3(0, 0.50, 0)], [10.4, V3(-3.1, 1.0, 3.3), V3(0, 0.42, 0)], [12.2, V3(2.7, 1.3, 3.1), V3(0, 0.55, 0)],
+  [14, V3(1.0, 1.15, 5.4), V3(0.85, 0.5, 0)], [16, V3(0.95, 1.1, 5.1), V3(0.85, 0.5, 0)],
+];
+function poseCamera(t) {
+  let i = 0; while (i < CAMK.length - 2 && t > CAMK[i + 1][0]) i++;
+  const [ta, ea, la] = CAMK[i], [tb, eb, lb] = CAMK[i + 1], k = easeIO((t - ta) / (tb - ta));
+  camera.position.lerpVectors(ea, eb, k); camera.lookAt(new THREE.Vector3().lerpVectors(la, lb, k)); camera.updateMatrixWorld();
+}
+function poseLights(t) {
+  const up = expoOut((t - 3.0) / 1.6);
+  key.intensity = 75 * up;
+  // reveal: cool rim on the left edge first, warm rim on the right edge second, then the key
+  rimL.intensity = 60 * smooth((t - 0.4) / 1.2); rimR.intensity = 45 * smooth((t - 1.3) / 1.1);
+  // ring wakes at 2.2 s, breathes, warms during the hero lockup
+  const on = smooth((t - 2.2) / 0.5) * (t < 2.45 ? (Math.sin(t * 90) > 0 ? 1 : 0.3) : 1);
+  const breathe = 0.85 + 0.15 * Math.sin(t * 2.4);
+  const warm = smooth((t - 12.8) / 1.2);
+  ringMat.emissive.set(PAL.cyan).lerp(new THREE.Color(PAL.warm), warm);
+  ringMat.emissiveIntensity = 3.2 * on * breathe;
+  ringGlow.color.copy(ringMat.emissive); ringGlow.intensity = 1.8 * on * breathe;
+  product.rotation.y = -0.5 + t * 0.12 + 0.25 * smooth((t - 3) / 4);
+}
+
+// Features: anchor in product space, copy, time window.
+const FEATURES = [
+  { a: 7.4, b: 9.4, anchor: V3(0.55 * Math.cos(0.6), 0.83, 0.55 * Math.sin(0.6)), title: "A ring that answers", body: "Light follows your voice." },
+  { a: 9.2, b: 11.2, anchor: V3(-0.99, 0.42, 0.12), title: "Woven acoustic shell", body: "360-degree sound, no front." },
+  { a: 11.0, b: 12.9, anchor: V3(0.92, 0.76, 0.25), title: "Turn the band", body: "The whole rim is the dial." },
+];
+
+// ---------- 2D ----------
+let textBoxes = [];
+const FONT = '"Inter", "SF Pro Display", "Helvetica Neue", Arial, sans-serif';
+function text(str, x, y, { size = 36, weight = 600, color = PAL.type, align = "left", alpha = 1, track = 0 } = {}) {
+  if (alpha <= 0.01) return 0;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.fillStyle = color; ctx.font = `${weight} ${size}px ${FONT}`;
+  if ("letterSpacing" in ctx) ctx.letterSpacing = `${track}px`;
+  const w = ctx.measureText(str).width, x0 = align === "center" ? x - w / 2 : align === "right" ? x - w : x;
+  ctx.fillText(str, x0, y); ctx.restore();
+  textBoxes.push({ text: str, x: x0, y: y - size * 0.8, w, h: size }); return w;
+}
+function projP(v) { const p = product.localToWorld(v.clone()).project(camera); return { x: (p.x * 0.5 + 0.5) * W, y: (-p.y * 0.5 + 0.5) * H }; }
+
+// Callout rule: copy lives in a reserved column (16:9) or band (9:16), never on the product.
+function callouts(t) {
+  for (const f of FEATURES) {
+    const a = smooth((t - f.a) / 0.35) * (1 - smooth((t - f.b + 0.3) / 0.3));
+    if (a <= 0.01) continue;
+    const p = projP(f.anchor), leftCol = !PORTRAIT && p.x > W * 0.5;
+    const ex = PORTRAIT ? W / 2 : (leftCol ? W * 0.30 : W * 0.66), ey = PORTRAIT ? SAFE.y0 + 330 : H * 0.30;
+    const draw = expoOut((t - f.a) / 0.6), mx = lerp(p.x, ex, draw), my = lerp(p.y, ey, draw);
+    ctx.save(); ctx.globalAlpha = a; ctx.strokeStyle = "rgba(245,245,247,0.8)"; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(mx, my); ctx.stroke();
+    ctx.fillStyle = PAL.cyan; ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, 7); ctx.fill();
+    ctx.strokeStyle = "rgba(124,196,255,0.5)"; ctx.beginPath(); ctx.arc(p.x, p.y, 7 + 14 * ((t * 1.2) % 1), 0, 7); ctx.stroke();
+    ctx.restore();
+    const ta = a * smooth((t - f.a - 0.35) / 0.3);
+    const al = PORTRAIT ? "center" : (leftCol ? "right" : "left"), tx = PORTRAIT ? ex : ex + (leftCol ? -16 : 16);
+    const ty = PORTRAIT ? ey - 120 : ey - 30;
+    text(f.title, tx, ty, { size: PORTRAIT ? 56 : 50, weight: 700, align: al, alpha: ta });
+    text(f.body, tx, ty + (PORTRAIT ? 58 : 50), { size: PORTRAIT ? 34 : 32, weight: 500, color: PAL.dim, align: al, alpha: ta });
+  }
+}
+function overlays(t) {
+  textBoxes = [];
+  callouts(t);
+  const S = SAFE, fade = (a, b, f = 0.5) => smooth((t - a) / f) * (1 - smooth((t - b + f) / f));
+  // Teaser line during the dark open
+  text("Introducing", W / 2, PORTRAIT ? S.y0 + 260 : S.y0 + 120, { size: PORTRAIT ? 38 : 34, weight: 500, color: PAL.dim, align: "center", alpha: fade(0.8, 3.4), track: 6 });
+  // Hero lockup
+  const h1 = smooth((t - 13.0) / 0.6), h2 = smooth((t - 13.5) / 0.6), rise = (1 - expoOut((t - 13.0) / 0.9)) * 30;
+  if (PORTRAIT) {
+    text(PRODUCT.name, W / 2, S.y0 + 210 + rise, { size: 120, weight: 800, align: "center", alpha: h1, track: -2 });
+    text(PRODUCT.tagline, W / 2, S.y0 + 290 + rise, { size: 46, weight: 500, color: PAL.warm, align: "center", alpha: h2 });
+    text(PRODUCT.note, W / 2, Math.min(S.y0 + 350 + rise, CCB - 20), { size: 24, weight: 500, color: "#C4C7CE", align: "center", alpha: h2 });
+  } else {
+    const x = W * 0.585;
+    text(PRODUCT.name, x, H * 0.47 + rise, { size: 132, weight: 800, alpha: h1, track: -3 });
+    text(PRODUCT.tagline, x + 4, H * 0.47 + 74 + rise, { size: 48, weight: 500, color: PAL.warm, alpha: h2 });
+    text(PRODUCT.note, x + 4, Math.min(H * 0.47 + 132 + rise, CCB - 20), { size: 22, weight: 500, color: "#C4C7CE", alpha: h2 });
+  }
+}
+
+function renderAt(t) {
+  t = clamp(t, 0, DURATION - 1e-4);
+  poseCamera(t); poseLights(t);
+  renderer.render(scene, camera);
+  ctx.globalCompositeOperation = "source-over"; ctx.globalAlpha = 1;
+  ctx.drawImage(glCanvas, 0, 0);
+  // soft bloom on the ring: blurred copy added back (cheap, deterministic)
+  ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.35; ctx.filter = "blur(18px)";
+  ctx.drawImage(glCanvas, 0, 0); ctx.restore();
+  const vg = ctx.createRadialGradient(W / 2, H * 0.55, Math.min(W, H) * 0.3, W / 2, H * 0.55, Math.hypot(W, H) * 0.62);
+  vg.addColorStop(0, "rgba(0,0,0,0)"); vg.addColorStop(1, "rgba(0,0,0,0.6)");
+  ctx.fillStyle = vg; ctx.fillRect(0, 0, W, H);
+  overlays(t);
+}
+
+window.__scene = {
+  duration: DURATION, fps: FPS, width: W, height: H, renderAt, ready: Promise.resolve(),
+  events: [
+    // sfx names map to the library's synth set (swell, click, sub_drop, tick, chime, thud); gain_db is decibels
+    { t: 0.4, sfx: "swell", gain_db: -18 }, { t: 2.2, sfx: "click", gain_db: -14 },
+    { t: 3.0, sfx: "sub_drop", gain_db: -14 }, { t: 7.4, sfx: "tick", gain_db: -20 }, { t: 9.2, sfx: "tick", gain_db: -20 },
+    { t: 11.0, sfx: "tick", gain_db: -20 }, { t: 13.0, sfx: "thud", gain_db: -10 },
+  ],
+  texts: (t) => { renderAt(t); return textBoxes.slice(); },
+};
+if (!Q.has("capture")) {
+  const t0 = performance.now();
+  const loop = () => { renderAt(((performance.now() - t0) / 1000) % DURATION); requestAnimationFrame(loop); };
+  requestAnimationFrame(loop);
+} else renderAt(0);
+</script>
+</body>
+</html>
